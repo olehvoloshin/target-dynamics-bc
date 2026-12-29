@@ -198,30 +198,42 @@ class BaseMapper:
         
         return found_dimension
 
+    @staticmethod
+    def _find_dimension_value(dimension_values: List[dict], value_id: str, value_code: str, value_display_name: str):
+        for field, value in (("id", value_id), ("code", value_code), ("displayName", value_display_name)):
+            if found_dimension_value := next(
+                (dimension_value for dimension_value in dimension_values if dimension_value[field] == value),
+                None
+            ):
+                return found_dimension_value
+
+        return None
+
     def _get_dimension_value(self, dimension: dict, value_id: str, value_code: str, value_display_name: str):
         """Find dimension value by looking for dimension id, code or displayName"""
-        if found_dimension_value := next(
-            (dimension_value for dimension_value in dimension.get("dimensionValues", []) if dimension_value["id"] == value_id),
-            None
-        ):
-            return found_dimension_value
-        
-        if found_dimension_value := next(
-            (dimension_value for dimension_value in dimension.get("dimensionValues", []) if dimension_value["code"] == value_code),
-            None
-        ):
-            return found_dimension_value
-        
-        if found_dimension_value := next(
-            (dimension_value for dimension_value in dimension.get("dimensionValues", []) if dimension_value["displayName"] == value_display_name),
-            None
-        ):
-            return found_dimension_value
+        found_dimension_value = self._find_dimension_value(
+            dimension.get("dimensionValues", []), value_id, value_code, value_display_name
+        )
+
+        if not found_dimension_value:
+            # the value can exist in BC without a link to its dimension (empty dimensionId)
+            if "dimensionValuesByCode" not in dimension:
+                dimension["dimensionValuesByCode"] = self.sink.dynamics_client.get_dimension_values_by_code(
+                    self.company["id"], dimension
+                )
+            found_dimension_value = self._find_dimension_value(
+                dimension["dimensionValuesByCode"], value_id, value_code, value_display_name
+            )
+            if found_dimension_value:
+                LOGGER.warning(
+                    f"Dimension value {found_dimension_value['code']} has no link to dimension {dimension['code']} "
+                    f"in Dynamics (empty dimensionId), it was found by the dimension code"
+                )
 
         if not found_dimension_value:
             raise InvalidDimensionValue(f"Dimension could not find a Dimension Value for dimension {dimension['code']} when looking up dimension value id={value_id} / code={value_code} / displayName={value_display_name}")
 
-        return None
+        return found_dimension_value
 
     def _get_existing_default_dimension(self, dimension_id: str):
         if not self.existing_record:
