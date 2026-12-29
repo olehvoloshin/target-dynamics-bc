@@ -74,12 +74,14 @@ class DynamicsClient:
             self.custom_api_url = f"https://api.businesscentral.dynamics.com/v2.0/{environment}/api/precoro/finance/v2.0/"
             self.purchaseref_api_url = f"https://api.businesscentral.dynamics.com/v2.0/{environment}/api/precoro/purchaseref/v2.0/"
             self.odata_url = f"https://api.businesscentral.dynamics.com/v2.0/{environment}/ODataV4/"
+            self.reports_finance_url = f"https://api.businesscentral.dynamics.com/v2.0/{environment}/api/microsoft/reportsFinance/beta/"
         else:
             tenant_id, env_name = self._resolve_environment(environment)
             self.url = f"https://api.businesscentral.dynamics.com/v2.0/{tenant_id}/{env_name}/api/v2.0/"
             self.custom_api_url = f"https://api.businesscentral.dynamics.com/v2.0/{tenant_id}/{env_name}/api/precoro/finance/v2.0/"
             self.purchaseref_api_url = f"https://api.businesscentral.dynamics.com/v2.0/{tenant_id}/{env_name}/api/precoro/purchaseref/v2.0/"
             self.odata_url = f"https://api.businesscentral.dynamics.com/v2.0/{tenant_id}/{env_name}/ODataV4/"
+            self.reports_finance_url = f"https://api.businesscentral.dynamics.com/v2.0/{tenant_id}/{env_name}/api/microsoft/reportsFinance/beta/"
 
     def _resolve_environment(self, environment_name: str) -> tuple:
         """Return (aadTenantId, name) for the given environment.
@@ -359,6 +361,46 @@ class DynamicsClient:
 
         return True, None, companies
     
+    def get_dimension_values_by_code(self, company_id: str, dimension: dict) -> List[Dict]:
+        """Dimension values matched by dimension code instead of dimension id.
+
+        BC can hold values with an empty dimensionId. API v2.0 doesn't return them under
+        their dimension, while reportsFinance (also used by tap-dynamics-bc) does.
+        It's only a fallback, so any failure means "nothing found" and never stops the export.
+        """
+        try:
+            return self._request_dimension_values_by_code(company_id, dimension)
+        except Exception as exc:
+            LOGGER.warning(f"Could not get values of dimension {dimension['code']} by code: {exc}")
+            return []
+
+    def _request_dimension_values_by_code(self, company_id: str, dimension: dict) -> List[Dict]:
+        dimension_code = dimension["code"].replace("'", "''")
+        endpoint = f"companies({company_id})/dimensionValues"
+        base_url = self.reports_finance_url
+        params = {"$filter": f"dimensionCode eq '{dimension_code}'"}
+        dimension_values = []
+
+        while base_url:
+            response = self._make_request(endpoint, "GET", params=params, base_url=base_url)
+            if response.status_code >= 400:
+                raise DynamicsRequestError(self._summarize_response(response))
+
+            data = self._parse_json_response(response, "Dimension values request")
+            dimension_values += [
+                {
+                    "id": value["id"],
+                    "code": value["dimensionValueCode"],
+                    "displayName": value["dimensionValueName"],
+                    "dimensionId": dimension["id"],
+                }
+                for value in data.get("value", [])
+            ]
+            # nextLink is a full url
+            base_url, endpoint, params = data.get("@odata.nextLink"), "", None
+
+        return dimension_values
+
     def get_existing_entities_for_records(self, companies_reference_data: List[Dict], record_type: str, records: List[Dict], filter_mappings: List[Dict], expand: Optional[str] = None) -> Dict[str, List]:
         """Maps records to companies and returns a list of entities based on 'records'"""
         
