@@ -28,7 +28,10 @@ def make_client(responses):
 
     def _make_request(endpoint, method, data=None, params=None, headers=None, should_dump_json=True, base_url=None):
         client.calls.append((method, base_url + endpoint, params))
-        return responses[len(client.calls) - 1]
+        response = responses[len(client.calls) - 1]
+        if isinstance(response, Exception):
+            raise response
+        return response
 
     client._make_request = _make_request
     return client
@@ -92,8 +95,21 @@ def test_missing_value_keeps_the_error_and_requests_once():
     assert len(client.calls) == 1
 
 
-def test_failed_fallback_request_keeps_the_original_error():
-    client = make_client([make_response({"error": {"code": "NotFound", "message": "no such api"}}, status=404)])
+def broken_responses():
+    not_json = make_response({})
+    not_json._content = b"<html>gateway</html>"
+    return [
+        make_response({"error": {"code": "NotFound", "message": "no such api"}}, status=404),
+        make_response({"error": {"code": "Forbidden", "message": "no permission"}}, status=403),
+        make_response({"value": [{"id": "1", "unexpected": "shape"}]}),
+        not_json,
+        requests.exceptions.ConnectionError("network"),
+    ]
+
+
+@pytest.mark.parametrize("response", broken_responses())
+def test_failed_fallback_request_keeps_the_original_error(response):
+    client = make_client([response])
     mapper, _ = make_mapper(client, office("WEST", "West Office"))
     with pytest.raises(InvalidDimensionValue, match="code=WEST"):
         mapper._map_dimension_set_lines()
